@@ -3,61 +3,60 @@
 #include <ESP32Servo.h>
 #include "DHT11.h"
 
-Servo servoBase;
-DHT11 dht11(25);   // DHT11 connected to GPIO 25
+// ====== CONFIG ======
+const int servoPinUtama = 2;      // Servo utama (naik/turun jemuran)
+const int servoPinPenutup = 4;   // Servo penutup kain (ganti nanti)
+const int sensorHujanPin = 14;    // Sensor hujan
+const int dhtPin = 25;            // DHT11
 
-int sensorPin = 14;   // water sensor (digital out)
-int servoPin  = 2;    // servo pin
-int sensorValue = 0;
+// ====== OBJECTS ======
+Servo servoUtama;
+Servo servoPenutup;
+DHT11 dht11(dhtPin);
+WebServer server(80);
 
-// ---- sensor cache (global, updated in loop) ----
+// ====== WIFI ======
+const char* ssid     = "QuasQuasWex";
+const char* password = "Hindergas";
+
+// ====== STATE ======
+bool isRaining = false;
+bool wasRaining = false;
 float g_temperature = NAN;
 float g_humidity = NAN;
 
-// ---- WiFi config ----
-const char* ssid     = "QuasQuasWex";      
-const char* password = "Hindergas"; 
+// ====== SERVO CONSTANTS ======
+const int STOP = 90;
+const int PUTAR_NAIK = 180;
+const int PUTAR_TURUN = 0;
+const unsigned long DURASI_GERAK_MS = 3000;  // lama servo bergerak per event (3 detik)
 
-WebServer server(80);
-
-// endpoint: halaman utama (serves React app)
+// ====== WEB PAGE ======
 void handleRoot() {
-  // Halaman HTML + React (CDN). Menggunakan polling fetch('/data').
   String html = R"rawliteral(
   <!DOCTYPE html>
   <html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>ESP32 Sensor Dashboard (React)</title>
+    <title>ESP32 Jemuran Otomatis (Continuous)</title>
     <style>
-      body { font-family: Arial, Helvetica, sans-serif; background:#f4f6f9; padding:20px; text-align:center; }
-      .card { display:inline-block; background:white; border-radius:12px; padding:20px; margin:10px; box-shadow:0 4px 10px rgba(0,0,0,0.08); width:220px; }
-      .value { font-size:28px; font-weight:700; color:#0066cc; }
-      .label { font-size:14px; color:#555; margin-top:8px; }
+      body { font-family: Arial, sans-serif; background:#f4f6f9; text-align:center; padding:20px; }
+      .card { display:inline-block; background:white; border-radius:10px; padding:20px; margin:10px; box-shadow:0 4px 10px rgba(0,0,0,0.1); width:220px; }
+      .label { color:#555; margin-top:8px; }
+      .value { font-size:24px; font-weight:700; color:#0066cc; }
       .status-ok { color:green; font-weight:700; }
       .status-alert { color:red; font-weight:700; }
-      header { margin-bottom:18px; }
-      footer { margin-top:18px; color:#999; font-size:12px; }
     </style>
-    <!-- React + ReactDOM + Babel (for JSX) dari CDN -->
     <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
     <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
     <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
   </head>
   <body>
-    <header>
-      <h1>🌡️ ESP32 Sensor Dashboard (React)</h1>
-      <div id="ip-info"></div>
-    </header>
-
+    <h1>☀️ ESP32 Jemuran Otomatis</h1>
     <div id="root"></div>
-
-    <footer>ESP32 Local Server Demo</footer>
-
     <script type="text/babel">
       const { useState, useEffect } = React;
-
       function Card({label, value, statusClass}) {
         return (
           <div className="card">
@@ -66,144 +65,114 @@ void handleRoot() {
           </div>
         );
       }
-
       function App() {
-        const [data, setData] = useState({temperature: null, humidity: null, sensor: null, ip: null});
-        const [error, setError] = useState(null);
-
-        // fetch data function
+        const [data, setData] = useState({});
         async function fetchData() {
-          try {
-            const res = await fetch('/data', {cache: "no-store"});
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            const j = await res.json();
-            setData({
-              temperature: j.temperature,
-              humidity: j.humidity,
-              sensor: j.sensor,
-              ip: j.ip || data.ip
-            });
-            setError(null);
-          } catch (e) {
-            setError(e.message);
-          }
+          const res = await fetch('/data', {cache:"no-store"});
+          const j = await res.json();
+          setData(j);
         }
-
-        useEffect(() => {
-          // initial fetch
-          fetchData();
-          // polling tiap 1000 ms (1 detik)
-          const id = setInterval(fetchData, 1000);
-          return () => clearInterval(id);
-        }, []);
-
-        useEffect(() => {
-          // show IP info
-          const el = document.getElementById('ip-info');
-          if (data.ip) el.innerText = 'Device IP: ' + data.ip;
-        }, [data.ip]);
-
+        useEffect(() => { fetchData(); const id = setInterval(fetchData, 1000); return ()=>clearInterval(id); }, []);
         return (
           <div>
-            {error && <div style={{color:'red'}}>Error: {error}</div>}
-            <div>
-              <Card label="Temperature" value={data.temperature===null ? '—' : data.temperature + ' °C'} />
-              <Card label="Humidity" value={data.humidity===null ? '—' : data.humidity + ' %'} />
-              <Card label="Water Sensor" value={data.sensor===0 ? 'DETECTED' : (data.sensor===1 ? 'NONE' : '—')} statusClass={data.sensor===0 ? 'status-alert' : 'status-ok'} />
-            </div>
+            <Card label="Temperature" value={data.temperature ? data.temperature + ' °C' : '—'} />
+            <Card label="Humidity" value={data.humidity ? data.humidity + ' %' : '—'} />
+            <Card label="Rain Sensor" value={data.rain ? 'RAINING' : 'CLEAR'} statusClass={data.rain ? 'status-alert' : 'status-ok'} />
           </div>
         );
       }
-
       ReactDOM.createRoot(document.getElementById('root')).render(<App />);
     </script>
   </body>
   </html>
   )rawliteral";
-
   server.send(200, "text/html", html);
 }
 
-// endpoint: data JSON
+// ====== JSON DATA ======
 void handleData() {
-  // Build JSON from global cached variables
   String json = "{";
-  if (!isnan(g_temperature)) {
-    json += "\"temperature\": " + String(g_temperature, 2) + ",";
-  } else {
-    json += "\"temperature\": null,";
-  }
-  if (!isnan(g_humidity)) {
-    json += "\"humidity\": " + String(g_humidity, 2) + ",";
-  } else {
-    json += "\"humidity\": null,";
-  }
-  json += "\"sensor\": " + String(sensorValue) + ",";
-  json += "\"ip\": \"" + WiFi.localIP().toString() + "\"";
-  json += "}";
+  json += "\"temperature\":" + String(g_temperature, 2) + ",";
+  json += "\"humidity\":" + String(g_humidity, 2) + ",";
+  json += "\"rain\":" + String(isRaining ? "true" : "false") + ",";
+  json += "\"ip\":\"" + WiFi.localIP().toString() + "\"}";
   server.send(200, "application/json", json);
 }
 
+// ====== SETUP ======
 void setup() {
   Serial.begin(115200);
-  servoBase.attach(servoPin);
-  pinMode(sensorPin, INPUT);
+  pinMode(sensorHujanPin, INPUT);
+  servoUtama.attach(servoPinUtama, 500, 2500);
+  servoPenutup.attach(servoPinPenutup, 500, 2500);
 
-  // ---- connect WiFi ----
-  Serial.println("Connecting to WiFi...");
+  // WiFi connect
   WiFi.begin(ssid, password);
-
-  unsigned long start = millis();
+  Serial.print("Connecting to WiFi...");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
-    if (millis() - start > 20000) { // timeout 20s
-      Serial.println("\nFailed to connect to WiFi (timeout).");
-      break;
-    }
   }
+  Serial.println("\nConnected: " + WiFi.localIP().toString());
 
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\nWiFi connected.");
-    Serial.print("ESP32 IP Address: ");
-    Serial.println(WiFi.localIP());
-  }
-
-  // route
+  // routes
   server.on("/", handleRoot);
   server.on("/data", HTTP_GET, handleData);
-
   server.begin();
+
+  servoUtama.write(STOP);
+  servoPenutup.write(STOP);
 }
 
+// ====== LOOP ======
 void loop() {
-  // --- read DHT11 sensor ---
-  float temperature = dht11.readTemperature();
-  float humidity    = dht11.readHumidity();
-
-  // update cached globals so handler /data dapat membalas cepat
-  g_temperature = temperature;
-  g_humidity = humidity;
-
-  if (!isnan(temperature) && !isnan(humidity)) {
-    Serial.print("Temp: ");
-    Serial.print(temperature);
-    Serial.print(" °C  Hum: ");
-    Serial.print(humidity);
-    Serial.println(" %");
-  } else {
-    Serial.println("DHT11 read error");
-  }
-
-  sensorValue = digitalRead(sensorPin);
-  if (sensorValue == 0){
-    servoBase.write(180);
-  } else {
-    servoBase.write(90);
-  }
-
   server.handleClient();
 
-  // delay singkat untuk stabilitas loop (sensor read interval)
+  // baca sensor DHT
+  g_temperature = dht11.readTemperature();
+  g_humidity = dht11.readHumidity();
+
+  // baca sensor hujan
+  int rainValue = digitalRead(sensorHujanPin);
+  isRaining = (rainValue == LOW); // tergantung modul
+
+  // deteksi perubahan status hujan
+  if (isRaining != wasRaining) {
+    if (isRaining) {
+      Serial.println("🌧️ Hujan terdeteksi - menurunkan jemuran & membuka penutup...");
+
+      // Servo utama: turunkan jemuran
+      servoUtama.write(PUTAR_TURUN);
+      delay(DURASI_GERAK_MS);
+      servoUtama.write(STOP);
+
+      // Servo penutup: buka kain
+      servoPenutup.write(PUTAR_TURUN);
+      delay(DURASI_GERAK_MS);
+      servoPenutup.write(STOP);
+    } else {
+      Serial.println("☀️ Hujan berhenti - menaikkan jemuran & menggulung penutup...");
+
+      // Servo penutup: gulung kain
+      servoPenutup.write(PUTAR_NAIK);
+      delay(DURASI_GERAK_MS);
+      servoPenutup.write(STOP);
+
+      // Servo utama: naikkan jemuran
+      servoUtama.write(PUTAR_NAIK);
+      delay(DURASI_GERAK_MS);
+      servoUtama.write(STOP);
+    }
+
+    wasRaining = isRaining;
+  }
+
+  Serial.print("Temp:");
+  Serial.print(g_temperature);
+  Serial.print(" Hum:");
+  Serial.print(g_humidity);
+  Serial.print(" Rain:");
+  Serial.println(isRaining ? "Yes" : "No");
+
   delay(1000);
 }
