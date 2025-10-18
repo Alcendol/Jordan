@@ -24,27 +24,57 @@ bool isRaining = false;
 bool wasRaining = false;
 float g_temperature = NAN;
 float g_humidity = NAN;
+ 
 
 // ====== SERVO POSITIONS (0–180°) ======
-const int ANGLE_JEMURAN_NAIK = 0;
-const int ANGLE_JEMURAN_TURUN = 90;
+const int ANGLE_JEMURAN_NAIK = 110;
+const int ANGLE_JEMURAN_TURUN = 5;
 const int SERVO_STOP = 90;       // untuk servo 360°
 const int SERVO_CW = 180;        // searah jarum jam
 const int SERVO_CCW = 0;         // berlawanan arah jarum jam
+int currentJemuranAngle = 0;
 
 // ====== INTERVAL & TIMER ======
 unsigned long lastActionTime = 0;
-const unsigned long intervalMinutes = 3 * 60 * 1000; // 3 menit
-const int servoRunTime = 2000; // waktu servo 360° berputar untuk 720 derajat (2 detik)
+const unsigned long intervalMinutes = 1 * 60 * 1000; // 3 menit
+const int servoRunTime = 3500; // waktu servo 360° berputar untuk 720 derajat (2 detik)
 // endpoint: additional control for switch
+
+void moveServoSlow(Servo &servo, int fromAngle, int toAngle, int stepDelay = 25, int stepSize = 2) {
+  if (fromAngle < toAngle) {
+    for (int angle = fromAngle; angle <= toAngle; angle += stepSize) {
+      servo.write(angle);
+      delay(stepDelay);
+    }
+  } else {
+    for (int angle = fromAngle; angle >= toAngle; angle -= stepSize) {
+      servo.write(angle);
+      delay(stepDelay);
+    }
+  }
+  // Pastikan servo berhenti tepat di target
+  servo.write(toAngle);
+}
+
 void handleSwitch() {
   if (server.method() == HTTP_POST) {
     String state = server.arg("state");
     if (state == "open") {
-      // servoBase.write(90); // Open position
+      servoPenutup.write(SERVO_CCW);
+      delay(servoRunTime);
+      servoPenutup.write(SERVO_STOP);
+      delay(1500);
+      moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_NAIK);
+      currentJemuranAngle = ANGLE_JEMURAN_NAIK; 
       server.send(200, "text/plain", "Open");
     } else if (state == "close") {
-      // servoBase.write(180); // Close position
+      moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_TURUN);
+      currentJemuranAngle = ANGLE_JEMURAN_TURUN;
+      delay(1500);
+      // servo continuous berputar 720 derajat
+      servoPenutup.write(SERVO_CW);
+      delay(servoRunTime);
+      servoPenutup.write(SERVO_STOP);      
       server.send(200, "text/plain", "Close");
     } else {
       server.send(400, "text/plain", "Invalid state");
@@ -408,6 +438,7 @@ void handleData() {
 }
 
 
+
 // ====== SETUP ======
 void setup() {
   Serial.begin(115200);
@@ -433,8 +464,11 @@ void setup() {
   server.begin();
 
   // Posisi awal (jemuran naik, penutup tergulung)
-  servoUtama.write(ANGLE_JEMURAN_NAIK);
+  servoPenutup.write(SERVO_CCW);
+  delay(servoRunTime);
   servoPenutup.write(SERVO_STOP);
+  moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_NAIK); // pastikan mulai dari posisi awal
+  currentJemuranAngle = ANGLE_JEMURAN_NAIK;
 }
 
 
@@ -451,7 +485,8 @@ void loop() {
   if (isRaining != wasRaining) {
     if (isRaining) {
       Serial.println("🌧 Hujan terdeteksi - turunkan jemuran & buka penutup");
-      servoUtama.write(ANGLE_JEMURAN_TURUN);
+      moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_TURUN);
+      currentJemuranAngle = ANGLE_JEMURAN_TURUN;
       delay(1500);
       // servo continuous berputar 720 derajat
       servoPenutup.write(SERVO_CW);
@@ -464,33 +499,47 @@ void loop() {
       delay(servoRunTime);
       servoPenutup.write(SERVO_STOP);
       delay(1500);
-      servoUtama.write(ANGLE_JEMURAN_NAIK);
+      moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_NAIK);
+      currentJemuranAngle = ANGLE_JEMURAN_NAIK;
     }
     wasRaining = isRaining;
   }
 
   // ====== LOGIKA INTERVAL PER BEBERAPA MENIT ======
   unsigned long currentMillis = millis();
-  if (currentMillis - lastActionTime >= intervalMinutes) {
-    lastActionTime = currentMillis;
+  if (!wasRaining) {
+    if (currentMillis - lastActionTime >= intervalMinutes) {
+      lastActionTime = currentMillis; // Reset timer
 
-    Serial.println("⏳ Interval check: turunkan jemuran & buka penutup sementara...");
-    servoUtama.write(ANGLE_JEMURAN_TURUN);
-    delay(5000); // tunggu beberapa detik sebelum baca suhu
-    g_temperature = dht11.readTemperature();
-    Serial.print("🌡 Suhu sekarang: ");
-    Serial.println(g_temperature);
+      Serial.println("⏳ Interval check: turunkan jemuran & baca suhu...");
 
-    if (g_temperature >= 32.0) {
-      Serial.println("🔥 Suhu tinggi, naikkan jemuran & tutup penutup.");
-      servoUtama.write(ANGLE_JEMURAN_NAIK);
-    } else {
-      delay(1500);
-      servoPenutup.write(SERVO_CW);
-      delay(servoRunTime);
-      servoPenutup.write(SERVO_STOP);
-      Serial.println("❄ Suhu rendah, jemuran tetap turun.");
+      // Turunkan jemuran
+      moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_TURUN);
+      currentJemuranAngle = ANGLE_JEMURAN_TURUN;
+      delay(5000); // tunggu beberapa detik sebelum baca suhu
+      delay(2000); // Tunggu sampai stabil
+
+      // Baca suhu setelah jemuran turun
+      g_temperature = dht11.readTemperature();
+      Serial.print("🌡 Suhu sekarang: ");
+      Serial.println(g_temperature);
+
+      if (g_temperature >= 32.0) {
+        Serial.println("🔥 Suhu tinggi, naikkan jemuran & tutup penutup.");
+        moveServoSlow(servoUtama, currentJemuranAngle, ANGLE_JEMURAN_NAIK);
+        currentJemuranAngle = ANGLE_JEMURAN_NAIK;
+      } else {
+        Serial.println("❄ Suhu rendah, buka penutup & biarkan jemuran turun.");
+        servoPenutup.write(SERVO_CW);
+        delay(servoRunTime);
+        servoPenutup.write(SERVO_STOP);
+        // Jemuran tetap di posisi turun
+      }
     }
+  } else {
+    // Opsional: Reset timer saat hujan, agar hitungan 3 menit dimulai ulang setelah hujan berhenti
+    // Ini mencegah eksekusi langsung setelah hujan reda
+    lastActionTime = currentMillis;
   }
 
   // ====== DEBUG ======
